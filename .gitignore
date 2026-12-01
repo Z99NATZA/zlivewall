@@ -1,4 +1,5 @@
 .venv/
 __pycache__/
-/output/
+/output/*
 *.mp4
+!/output/bianca-live-v4.mp4
