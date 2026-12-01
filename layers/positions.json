@@ -1,0 +1,58 @@
+{
+  "bird-front": [
+    0,
+    649
+  ],
+  "front-lock": [
+    511,
+    527
+  ],
+  "reaching-arm": [
+    908,
+    251
+  ],
+  "crown": [
+    598,
+    0
+  ],
+  "head": [
+    646,
+    133
+  ],
+  "raised-arm": [
+    433,
+    0
+  ],
+  "torso": [
+    638,
+    335
+  ],
+  "left-lock-low": [
+    284,
+    529
+  ],
+  "left-lock-mid": [
+    311,
+    431
+  ],
+  "left-lock-high": [
+    398,
+    377
+  ],
+  "underarm-cloth": [
+    1071,
+    326
+  ],
+  "cloak": [
+    329,
+    311
+  ],
+  "right-lock": [
+    1109,
+    616
+  ],
+  "rear-hair": [
+    85,
+    180
+  ]
+}
