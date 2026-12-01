@@ -50,12 +50,16 @@ class Cutout:
     y: int
     padding: int
 
-    def rigid(self, dx, dy, angle=0, pivot=(0, 0), vertical_scale=1, pixels=None):
+    def pose_matrix(self, dx, dy, angle=0, pivot=(0, 0), vertical_scale=1):
         center = (pivot[0] + self.padding - self.x, pivot[1] + self.padding - self.y)
         transform = cv2.getRotationMatrix2D(center, angle, 1)
         transform[1, :2] *= vertical_scale
         transform[1, 2] = transform[1, 2] * vertical_scale + center[1] * (1 - vertical_scale)
         transform[:, 2] += (dx, dy)
+        return transform
+
+    def rigid(self, dx, dy, angle=0, pivot=(0, 0), vertical_scale=1, pixels=None):
+        transform = self.pose_matrix(dx, dy, angle, pivot, vertical_scale)
         source = self.pixels if pixels is None else pixels
         return cv2.warpAffine(source, transform, source.shape[1::-1], flags=cv2.INTER_LINEAR)
 

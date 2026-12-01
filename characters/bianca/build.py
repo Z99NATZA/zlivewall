@@ -23,14 +23,40 @@ def right_hair_key(x, y):
     return smoothstep((x - mass + 1) / 2.5) * smoothstep((y - 205) / 10) * smoothstep((310 - y) / 9)
 
 
+def crown_edge_key(x, y):
+    """Keep traced spires and openings stable while keying the looser lower edges."""
+    traced_top = 1 - smoothstep((y - 111) / 15)
+    left_arch = (1 - smoothstep((x - 697) / 13)) * smoothstep((y - 71) / 12)
+    right_arch = smoothstep((x - 836) / 12) * smoothstep((y - 95) / 15)
+    arch = np.maximum(left_arch, right_arch)
+    return smoothstep((176 - y) / 27) * (1 - 0.88 * traced_top * (1 - arch))
+
+
+def highlight_crown_bridge(colors, alpha, origin):
+    """Carry the silver edge of the small thorn across the reshaped upper band."""
+    x0, y0 = origin
+    x = np.arange(747, 795, dtype=np.float32)[None, :]
+    y = np.arange(51, 89, dtype=np.float32)[:, None]
+    left, top = 747 + PADDING - x0, 51 + PADDING - y0
+    height, width = y.size, x.size
+    area = np.s_[top:top + height, left:left + width]
+    above = alpha[top - 2:top + height - 2, left:left + width]
+    rim = np.maximum(alpha[area].astype(np.float32) - above, 0) / 255
+    fade = smoothstep((x - 747) / 6) * smoothstep((795 - x) / 8) * smoothstep((89 - y) / 5)
+    weight = (0.55 * rim * fade)[:, :, None]
+    silver = np.array((155, 144, 136), dtype=np.float32)
+    colors[area] = np.rint(colors[area] * (1 - weight) + silver * weight)
+
+
 def continue_wing(sky, source, arm):
     """Continue stationary feather edges into the strip exposed by the moving forearm."""
     top, bottom = 133, 384
     left, right = 500, 683
-    # The hanging wrist ornament above this range has a separate contour.
+    # Ignore the ornament tip when measuring the forearm edge.
     rows = np.arange(132, 400)
-    arm_rows = arm[rows + PADDING, PADDING:PADDING + WIDTH]
-    edge = np.argmax(arm_rows >= 128, axis=1).astype(np.float32)
+    arm_start = 507
+    arm_rows = arm[rows + PADDING, arm_start + PADDING:PADDING + WIDTH]
+    edge = (arm_start + np.argmax(arm_rows >= 128, axis=1)).astype(np.float32)
     edge = cv2.GaussianBlur(edge[None, :], (5, 1), 0.8).ravel()
     y, x = np.mgrid[top:bottom, left:right].astype(np.float32)
     offset = x - np.interp(y, rows, edge)
@@ -62,6 +88,22 @@ def continue_wing(sky, source, arm):
     sky[box] = np.rint(plate * (1 - joint) + leading_edge * joint).clip(0, 255)
 
 
+def restore_wing_below_wrist(sky, source):
+    """Remove the stationary ornament ghost while carrying the same feather edge through it."""
+    left, top, right, bottom = 474, 127, 519, 164
+    y, x = np.mgrid[top:bottom, left:right].astype(np.float32)
+    edge_x = (450, 460, 470, 480, 490, 500, 510, 520)
+    edge_y = (127.5, 131.5, 134.5, 138.5, 142.0, 145.5, 150.5, 156.0)
+    donor_x = np.clip(x - 22, 452, 474)
+    from_edge = y - np.interp(x, edge_x, edge_y)
+    donor_y = from_edge + np.interp(donor_x, edge_x, edge_y)
+    feather = cv2.remap(source, donor_x + PADDING, (donor_y + PADDING).astype(np.float32), cv2.INTER_LINEAR)
+    weight = (smoothstep((x - left) / 10) * smoothstep((right - x) / 11)
+              * smoothstep((from_edge + 9) / 6) * smoothstep((bottom - y) / 10))[:, :, None]
+    box = np.s_[top + PADDING:bottom + PADDING, left + PADDING:right + PADDING]
+    sky[box] = np.rint(sky[box] * (1 - weight) + feather * weight).clip(0, 255)
+
+
 def remove_arm_dash(colors, origin):
     """Repaint the short dark stroke between the forearm shading and its silver trim."""
     left, top, right, bottom = (632, 239, 653, 267)
@@ -79,6 +121,41 @@ def remove_arm_dash(colors, origin):
     ends = smoothstep((y - 239.5) / 3.5) * smoothstep((266 - y) / 3.2)
     weight = (stroke * ends * smoothstep((difference - 2.5) / 20))[:, :, None]
     colors[area] = np.rint(original * (1 - weight) + donor * weight).clip(0, 255)
+
+
+def shade_wrist_edge(colors, alpha, origin):
+    """Continue the wrist paint and shading to the cutout edge at the wing."""
+    left, top, right, bottom = 514, 110, 565, 209
+    x0, y0 = origin
+    y, x = np.mgrid[top:bottom, left:right].astype(np.float32)
+    area = np.s_[top + PADDING - y0:bottom + PADDING - y0,
+                 left + PADDING - x0:right + PADDING - x0]
+    edge = left + np.argmax(alpha[area] >= 128, axis=1)[:, None]
+    depth = x - edge
+    original = colors[area].astype(np.float32)
+
+    # Carry paint from just inside the source wrist into the widened silhouette.
+    paint_edge = np.interp(y, (154, 157, 160, 163, 166, 169, 173, 179),
+                           (533, 539, 540, 541, 540, 539, 537.5, 538))
+    donor_x = np.maximum(x, paint_edge + 1.5)
+    wrist = cv2.remap(original, (donor_x - left).astype(np.float32), y - top, cv2.INTER_LINEAR)
+    repaint = (smoothstep((paint_edge + 2 - x) / 2) * smoothstep((y - 153) / 4)
+               * smoothstep((182 - y) / 10))[:, :, None]
+    original += (wrist - original) * repaint
+
+    luma = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY)
+    shadow = smoothstep((55 - luma) / 29)
+    band = smoothstep((depth + 1.6) / 2.0) * smoothstep((10 - depth) / 8.0)
+    sky_contact = smoothstep((y - top) / 12) * smoothstep((174 - y) / 13)
+    sky_weight = (0.82 * shadow * band * sky_contact)[:, :, None]
+    sky_tone = np.array((61, 52, 46), dtype=np.float32)
+    shaded = original + (sky_tone - original) * sky_weight
+
+    wing_contact = smoothstep((y - 156) / 13) * smoothstep((bottom - y) / 19)
+    wing_shadow = smoothstep((91 - luma) / 46)
+    wing_weight = (0.80 * wing_shadow * band * wing_contact)[:, :, None]
+    wing_tone = np.array((116, 99, 86), dtype=np.float32)
+    colors[area] = np.rint(shaded + (wing_tone - shaded) * wing_weight).clip(0, 255)
 
 
 def continue_lower_hair(colors, source, known, hidden, origin, name):
@@ -137,11 +214,13 @@ def build_layers():
     known = (outside > 0) & (stats[labels, cv2.CC_STAT_AREA] > 1100)
     sky = paint_background(source, known)
     continue_wing(sky, source, masks['raised-arm'])
+    restore_wing_below_wrist(sky, source)
     keyed_sources = {}
     for name, key_area, threshold in (
-        ('crown', lambda _, y: smoothstep((176 - y) / 27), 2.4),
+        ('crown', crown_edge_key, 2.4),
         ('reaching-arm', lambda _, y: smoothstep((291 - y) / 17), 2.4),
         ('head', right_hair_key, 6.0),
+        ('underarm-cloth', lambda x, y: smoothstep((y - 581) / 10) * smoothstep((x - 1136) / 5), 2.4),
     ):
         masks[name], keyed_sources[name] = isolate_dark_edges(source, sky, masks[name], key_area, threshold, PADDING)
 
@@ -165,8 +244,11 @@ def build_layers():
         known = (alpha > 175) & ~hidden
         covered = (alpha > 0) & hidden
         cutout = extend_pixels(cropped, known, covered)
-        if name == 'raised-arm':
+        if name == 'crown':
+            highlight_crown_bridge(cutout, alpha, (x0, y0))
+        elif name == 'raised-arm':
             remove_arm_dash(cutout, (x0, y0))
+            shade_wrist_edge(cutout, alpha, (x0, y0))
         elif name in ('rear-hair', 'left-lock-low'):
             continue_lower_hair(cutout, cropped, known, covered, (x0, y0), name)
         write_image(LAYERS / f'{name}.png', np.dstack((cutout, alpha)))

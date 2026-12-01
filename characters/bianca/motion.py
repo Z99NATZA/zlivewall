@@ -5,9 +5,72 @@ from math import cos, sin, tau
 import cv2
 import numpy as np
 
-from engine.layers import compose, load_cutouts, read_image, smoothstep
+from engine.layers import compose, load_cutouts, premultiply, read_image, smoothstep
 
 from .settings import CROWN_ARM_CONTACT, CROWN_TIP, DURATION, FPS, HEIGHT, LAYERS, PADDING, PIECES, ROOT, WIDTH
+
+
+def fit_crown_spire(crown, bounds, base, source_tip, target_tip):
+    """Aim the painted shaft at the new tip while keeping its base in place."""
+    left, top, right, bottom = bounds
+    y, x = np.mgrid[top:bottom, left:right].astype(np.float32)
+    source_axis = np.subtract(source_tip, base, dtype=np.float32)
+    target_axis = np.subtract(target_tip, base, dtype=np.float32)
+    source_length = np.linalg.norm(source_axis)
+    target_length = np.linalg.norm(target_axis)
+    sx, sy = source_axis / source_length
+    tx, ty = target_axis / target_length
+    dx = x - base[0]
+    dy = y - base[1]
+    distance = dx * tx + dy * ty
+    weight = smoothstep(distance / 12)
+    cross = dy * tx - dx * ty
+
+    original_distance = distance * source_length / target_length
+    mapped_x = x - left + weight * (sx * original_distance - sy * cross - dx)
+    mapped_y = y - top + weight * (sy * original_distance + sx * cross - dy)
+    region = crown.pixels[crown.region(bounds)]
+    fitted = cv2.remap(region, mapped_x, mapped_y, cv2.INTER_LINEAR)
+    region[:] = fitted
+
+
+def lower_crown_arch(crown):
+    """Set the upper filigree lower between the long points, anchored above the hair."""
+    bounds = (666, -PADDING, 882, 99)
+    left, top, right, bottom = bounds
+    y, x = np.mgrid[top:bottom, left:right].astype(np.float32)
+    shift = 9 * smoothstep((x - left) / 28) * smoothstep((right - x) / 28) * smoothstep((bottom - y) / 29)
+    crown.pixels[crown.region(bounds)] = cv2.remap(
+        crown.pixels, x + PADDING - crown.x, y + PADDING - crown.y - shift, cv2.INTER_LINEAR,
+    )
+
+
+def attach_crown_crest(crown):
+    """Fit the front-view crest between the two painted side arches."""
+    left, top, right, bottom = 656, -PADDING, 809, 134
+    region = crown.pixels[crown.region((left, top, right, bottom))]
+    y, x = np.mgrid[top:bottom, left:right].astype(np.float32)
+    joint = np.interp(x, (663, 682, 698, 716, 735, 745, 768, 781, 799),
+                      (115, 125, 124, 115, 110, 103, 98, 88, 84))
+    remove = smoothstep((x - 663) / 8) * smoothstep((800 - x) / 12) * smoothstep((joint - y) / 7)
+    crest = premultiply(read_image(ROOT / 'assets' / 'crown-crest.png'))
+    # Crop-local landmarks: central apex, left thorn, and the blue point over the brow.
+    source = np.float32([(92, 4), (30, 133), (92, 248)])
+    target = np.float32([(696, 16), (685, 78), (742, 107)]) - (left, top)
+    transform = cv2.getAffineTransform(source, target.astype(np.float32))
+    width, height = right - left, bottom - top
+    fitted = cv2.warpAffine(crest, 2 * transform, (width * 2, height * 2))
+    fitted = cv2.resize(fitted, (width, height), interpolation=cv2.INTER_AREA)
+    under = (1 - remove) * (1 - fitted[:, :, 3] / 255)
+    region[:] = np.rint(fitted + region * under[:, :, None]).clip(0, 255)
+
+
+def set_crown_jewel(crown):
+    """Seat the faceted stone in the existing chain setting above Bianca's brow."""
+    jewel = premultiply(read_image(ROOT / 'assets' / 'crown-jewel.png'))
+    height, width = jewel.shape[:2]
+    setting = crown.pixels[crown.region((787, 218, 787 + width, 218 + height))]
+    setting[:] = np.rint(jewel + setting * (1 - jewel[:, :, 3:4] / 255)).clip(0, 255)
 
 
 def tuck_crown_tip(crown):
@@ -47,6 +110,28 @@ class Hair:
         return cv2.remap(self.cutout.pixels, map_x, map_y, cv2.INTER_LINEAR)
 
 
+class UnderarmCloth:
+    """Attach the upper seam to the arm and the lower folds to the torso."""
+
+    def __init__(self, cutout):
+        self.cutout = cutout
+        y, x = np.indices(cutout.pixels.shape[:2], dtype=np.float32)
+        self.grid = np.dstack((x, y))
+        source_x = x + cutout.x - PADDING
+        source_y = y + cutout.y - PADDING
+        seam = np.interp(source_x, (1096, 1124, 1149, 1180, 1210, 1230),
+                         (385, 407, 437, 422, 408, 396)).astype(np.float32)
+        self.arm_weight = (1 - smoothstep((source_y - seam - 5) / 60))[:, :, None]
+
+    def move(self, arm_pose, torso_pose):
+        arm_inverse = cv2.invertAffineTransform(self.cutout.pose_matrix(*arm_pose))
+        torso_inverse = cv2.invertAffineTransform(self.cutout.pose_matrix(*torso_pose))
+        arm = cv2.transform(self.grid, arm_inverse)
+        torso = cv2.transform(self.grid, torso_inverse)
+        mapping = torso + (arm - torso) * self.arm_weight
+        return cv2.remap(self.cutout.pixels, mapping, None, cv2.INTER_LINEAR)
+
+
 class BlinkTrack:
     """Apply the registered v3 eyelids in the v4 head's local coordinates."""
 
@@ -78,7 +163,15 @@ class Animation:
     def __init__(self):
         self.background = read_image(LAYERS / 'background.png')
         self.pieces = load_cutouts(LAYERS, PIECES, PADDING)
-        tuck_crown_tip(self.pieces['crown'])
+        crown = self.pieces['crown']
+        fit_crown_spire(crown, (796, 15, 869, 82), (830, 69), (854, 26), (855.5, 32))
+        lower_crown_arch(crown)
+        attach_crown_crest(crown)
+        set_crown_jewel(crown)
+        fit_crown_spire(crown, (586, 122, 665, 156), (658, 150), (605, 135), (602, 135))
+        fit_crown_spire(crown, (909, 95, 989, 157), (920, 143), (972, 114), (971, 120))
+        tuck_crown_tip(crown)
+        self.underarm = UnderarmCloth(self.pieces['underarm-cloth'])
         self.strands = {
             name: Hair(self.pieces[name], root, length, direction)
             for name, root, length, direction in (
@@ -103,7 +196,6 @@ class Animation:
         pose = {
             'rear-hair': (dx * 0.48, 0, 0, (778, 924), 1 + 0.020 * breath),
             'cloak': (dx * 0.72, 0, 0, (769, 847), 1 + 0.022 * breath),
-            'underarm-cloth': (dx, 0, 0, (1174, 841), 1 + 0.027 * breath),
             'torso': (dx, 0, 0, (921, 834), 1 + 0.029 * breath),
             'raised-arm': (dx * 0.75, -12.5 * breath, 0.43 * sin(3 * phase - 0.48), (692, 391)),
             'head': (head_dx, head_y, head_tilt, (841, 390)),
@@ -122,6 +214,8 @@ class Animation:
         for name, piece in self.pieces.items():
             if name in curls:
                 motion = self.strands[name].move(*curls[name])
+            elif name == 'underarm-cloth':
+                motion = self.underarm.move(pose['reaching-arm'], pose['torso'])
             elif name == 'raised-arm':
                 motion = raised
             elif name == 'head':
