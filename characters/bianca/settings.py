@@ -11,7 +11,7 @@ FPS = 60
 DURATION = 12.8
 PIECES = (
     'rear-hair', 'right-lock', 'cloak', 'underarm-cloth', 'left-lock-high', 'left-lock-mid',
-    'left-lock-low', 'torso', 'raised-arm', 'head', 'crown', 'reaching-arm',
+    'left-lock-low', 'torso', 'raised-arm', 'head', 'chest-lock', 'crown', 'reaching-arm',
     'front-lock', 'bird-front',
 )
 

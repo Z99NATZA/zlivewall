@@ -103,10 +103,16 @@ class Hair:
         self.x = x
         self.y = y
 
-    def move(self, dx, dy, curl_x, curl_y):
+    def move(self, dx, dy, curl_x, curl_y, attachment=None):
         # The root follows its attachment. Only this cutout's free end bends.
-        map_x = self.x - self.edge_hold * (dx + self.bend * curl_x)
-        map_y = self.y - self.edge_hold * (dy + self.bend * curl_y)
+        x, y = self.x, self.y
+        if attachment is not None:
+            inverse = cv2.invertAffineTransform(self.cutout.pose_matrix(*attachment)).astype(np.float32)
+            horizontal, vertical = inverse
+            x = horizontal[0] * self.x + horizontal[1] * self.y + horizontal[2]
+            y = vertical[0] * self.x + vertical[1] * self.y + vertical[2]
+        map_x = x - self.edge_hold * (dx + self.bend * curl_x)
+        map_y = y - self.edge_hold * (dy + self.bend * curl_y)
         return cv2.remap(self.cutout.pixels, map_x, map_y, cv2.INTER_LINEAR)
 
 
@@ -177,7 +183,7 @@ class Animation:
             for name, root, length, direction in (
                 ('left-lock-high', 620, 218, 'left'), ('left-lock-mid', 595, 283, 'left'),
                 ('left-lock-low', 557, 273, 'left'), ('right-lock', 1115, 445, 'right'),
-                ('front-lock', 557, 318, 'down'),
+                ('front-lock', 557, 318, 'down'), ('chest-lock', 410, 195, 'down'),
             )
         }
         self.blink = BlinkTrack(self.pieces['head'])
@@ -208,6 +214,7 @@ class Animation:
             'left-lock-low': (dx * 0.8, -8.7 * breath, 4.7 * sin(wave - 0.93), 17.5 * sin(wave - 1.08) + 2.6 * sin(3 * phase - 0.35)),
             'right-lock': (dx * 0.65, -5.5 * breath, 3.0 * sin(wave - 0.95), 9.0 * sin(wave - 1.12)),
             'front-lock': (dx * 0.72, -8.4 * breath, 6.2 * sin(wave - 1.00), 7.9 * sin(wave - 1.25)),
+            'chest-lock': (0, 0, 14.5 * sin(wave - 0.65), 4.5 * sin(wave - 1.15), pose['head']),
         }
         arm = self.pieces['raised-arm']
         raised = arm.rigid(*pose['raised-arm'])

@@ -195,6 +195,36 @@ def continue_lower_hair(colors, source, known, hidden, origin, name):
     colors[area] = np.rint(colors[area] * (1 - influence[:, :, None]) + estimate * influence[:, :, None]).clip(0, 255)
 
 
+def restore_under_chest_lock(source, matte):
+    """Recover the neck, skin, and cloth revealed by the long lock."""
+    x0, y0, x1, y1 = limits(matte, 24)
+    box = np.s_[y0:y1, x0:x1]
+    original = source[box]
+    repair_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    repair = cv2.dilate((matte[box] > 0).astype(np.uint8), repair_kernel)
+    painted = cv2.inpaint(original, repair, 5, cv2.INPAINT_NS).astype(np.float32)
+    y, x = np.mgrid[y0 - PADDING:y1 - PADDING, x0 - PADDING:x1 - PADDING].astype(np.float32)
+
+    # Sample across the visible seams and carry their profiles through the covered sections.
+    for rows, edges, width in (
+        ((411, 423, 436, 446), (828, 840, 850, 856), 12),
+        ((518, 530, 555, 584, 605, 625), (778, 786, 799, 812, 825, 839), 11),
+    ):
+        offset = x - np.interp(y, rows, edges).astype(np.float32)
+        above = cv2.remap(original, offset + edges[0] + PADDING - x0,
+                          np.full_like(y, rows[0] + PADDING - y0), cv2.INTER_LINEAR)
+        below = cv2.remap(original, offset + edges[-1] + PADDING - x0,
+                          np.full_like(y, rows[-1] + PADDING - y0), cv2.INTER_LINEAR)
+        along = smoothstep((y - rows[0]) / (rows[-1] - rows[0]))[:, :, None]
+        continued = above * (1 - along) + below * along
+        weight = (repair * smoothstep((width - np.abs(offset)) / 8)
+                  * smoothstep((y - rows[0]) / 7) * smoothstep((rows[-1] - y) / 7))
+        painted += (continued - painted) * weight[:, :, None]
+
+    restored = np.rint(painted).clip(0, 255).astype(np.uint8)
+    return restored, box, repair.astype(bool)
+
+
 def build_layers():
     original = read_image(SOURCE, cv2.IMREAD_COLOR)
     if original.shape[:2] != (HEIGHT, WIDTH):
@@ -202,6 +232,7 @@ def build_layers():
     source = cv2.copyMakeBorder(original, PADDING, PADDING, PADDING, PADDING, cv2.BORDER_REPLICATE)
     paths = ET.parse(ROOT / 'rig.svg').getroot()
     masks = {path.attrib['id']: draw_matte(path, WIDTH, HEIGHT, PADDING) for path in paths.iter() if path.tag.endswith('}path')}
+    under_lock, lock_box, lock_repair = restore_under_chest_lock(source, masks['chest-lock'])
     foreground = np.maximum.reduce([masks[name] for name in PIECES if name != 'bird-front'])
     cleanup = np.maximum.reduce([mask for name, mask in masks.items() if name.startswith('scene-')])
     strands = np.maximum.reduce([masks[name] for name in PIECES if name.startswith('left-lock') or name == 'right-lock'])
@@ -227,12 +258,18 @@ def build_layers():
     LAYERS.mkdir(exist_ok=True)
     above = np.zeros(source.shape[:2], dtype=np.uint8)
     transforms = {}
+    below_chest_lock = False
     for name in reversed(PIECES):
         matte = masks[name]
         x0, y0, x1, y1 = limits(matte, PADDING)
         box = np.s_[y0:y1, x0:x1]
         alpha = matte[box]
-        cropped = keyed_sources.get(name, source)[box]
+        layer_source = keyed_sources.get(name, source)
+        repair = lock_repair & (matte[lock_box] > 0)
+        if below_chest_lock and np.any(repair):
+            layer_source = layer_source.copy()
+            layer_source[lock_box][repair] = under_lock[repair]
+        cropped = layer_source[box]
         hidden = cv2.dilate(above[box], OVERLAP_KERNEL) > 40
         if name == 'head':
             # Preserve shared crown paint except beneath the retucked lower tip.
@@ -253,7 +290,11 @@ def build_layers():
             continue_lower_hair(cutout, cropped, known, covered, (x0, y0), name)
         write_image(LAYERS / f'{name}.png', np.dstack((cutout, alpha)))
         transforms[name] = [x0, y0]
-        above = cv2.max(above, matte)
+        if name == 'chest-lock':
+            # Lower layers use the repaired paint beneath this strand.
+            below_chest_lock = True
+        else:
+            above = cv2.max(above, matte)
 
     write_image(LAYERS / 'background.png', sky)
     (LAYERS / 'positions.json').write_text(json.dumps(transforms, indent=2) + '\n')
