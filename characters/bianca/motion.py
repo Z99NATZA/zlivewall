@@ -103,16 +103,39 @@ class Hair:
         self.x = x
         self.y = y
 
-    def move(self, dx, dy, curl_x, curl_y, attachment=None):
+    def move(self, dx, dy, curl_x, curl_y):
         # The root follows its attachment. Only this cutout's free end bends.
-        x, y = self.x, self.y
-        if attachment is not None:
-            inverse = cv2.invertAffineTransform(self.cutout.pose_matrix(*attachment)).astype(np.float32)
-            horizontal, vertical = inverse
-            x = horizontal[0] * self.x + horizontal[1] * self.y + horizontal[2]
-            y = vertical[0] * self.x + vertical[1] * self.y + vertical[2]
-        map_x = x - self.edge_hold * (dx + self.bend * curl_x)
-        map_y = y - self.edge_hold * (dy + self.bend * curl_y)
+        map_x = self.x - self.edge_hold * (dx + self.bend * curl_x)
+        map_y = self.y - self.edge_hold * (dy + self.bend * curl_y)
+        return cv2.remap(self.cutout.pixels, map_x, map_y, cv2.INTER_LINEAR)
+
+
+class ChestLock:
+    """Keep the root with the head and let the lower curl follow the chest."""
+
+    def __init__(self, cutout):
+        self.cutout = cutout
+        y, x = np.indices(cutout.pixels.shape[:2], dtype=np.float32)
+        self.grid = np.dstack((x, y))
+        source_y = y + cutout.y - PADDING
+        self.torso_weight = (0.82 * smoothstep((source_y - 415) / 145))[:, :, None]
+        self.swing_weight = smoothstep((source_y - 424) / 107)
+        self.lag = 0.62 * smoothstep((source_y - 424) / 155)
+        self.pivot = np.float32((854 + PADDING - cutout.x, 428 + PADDING - cutout.y))
+
+    def move(self, head_pose, torso_pose, phase):
+        head = cv2.transform(self.grid, cv2.invertAffineTransform(self.cutout.pose_matrix(*head_pose)))
+        torso = cv2.transform(self.grid, cv2.invertAffineTransform(self.cutout.pose_matrix(*torso_pose)))
+        mapping = head + (torso - head) * self.torso_weight
+
+        # Rotate the lower curl around the collar with a delay toward its tip.
+        drift = 3.1 * np.sin(2 * phase - 0.62 - self.lag)
+        breathing = 0.65 * np.sin(3 * phase - 0.4 - self.lag)
+        angle = np.deg2rad((drift + breathing) * self.swing_weight, dtype=np.float32)
+        sine, cosine = np.sin(angle), np.cos(angle)
+        x, y = (mapping - self.pivot).transpose(2, 0, 1)
+        map_x = self.pivot[0] + cosine * x - sine * y
+        map_y = self.pivot[1] + sine * x + cosine * y
         return cv2.remap(self.cutout.pixels, map_x, map_y, cv2.INTER_LINEAR)
 
 
@@ -178,12 +201,13 @@ class Animation:
         fit_crown_spire(crown, (909, 95, 989, 157), (920, 143), (972, 114), (971, 120))
         tuck_crown_tip(crown)
         self.underarm = UnderarmCloth(self.pieces['underarm-cloth'])
+        self.chest_lock = ChestLock(self.pieces['chest-lock'])
         self.strands = {
             name: Hair(self.pieces[name], root, length, direction)
             for name, root, length, direction in (
                 ('left-lock-high', 620, 218, 'left'), ('left-lock-mid', 595, 283, 'left'),
                 ('left-lock-low', 557, 273, 'left'), ('right-lock', 1115, 445, 'right'),
-                ('front-lock', 557, 318, 'down'), ('chest-lock', 410, 195, 'down'),
+                ('front-lock', 557, 318, 'down'),
             )
         }
         self.blink = BlinkTrack(self.pieces['head'])
@@ -214,13 +238,14 @@ class Animation:
             'left-lock-low': (dx * 0.8, -8.7 * breath, 4.7 * sin(wave - 0.93), 17.5 * sin(wave - 1.08) + 2.6 * sin(3 * phase - 0.35)),
             'right-lock': (dx * 0.65, -5.5 * breath, 3.0 * sin(wave - 0.95), 9.0 * sin(wave - 1.12)),
             'front-lock': (dx * 0.72, -8.4 * breath, 6.2 * sin(wave - 1.00), 7.9 * sin(wave - 1.25)),
-            'chest-lock': (0, 0, 14.5 * sin(wave - 0.65), 4.5 * sin(wave - 1.15), pose['head']),
         }
         arm = self.pieces['raised-arm']
         raised = arm.rigid(*pose['raised-arm'])
         for name, piece in self.pieces.items():
             if name in curls:
                 motion = self.strands[name].move(*curls[name])
+            elif name == 'chest-lock':
+                motion = self.chest_lock.move(pose['head'], pose['torso'], phase)
             elif name == 'underarm-cloth':
                 motion = self.underarm.move(pose['reaching-arm'], pose['torso'])
             elif name == 'raised-arm':
